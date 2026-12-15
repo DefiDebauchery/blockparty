@@ -1,6 +1,22 @@
 Changelog
 =========
 
+0.9.1
+-----
+
+**Fixed**
+
+- The API reference on Read the Docs was empty: the docs build didn't
+  install blockparty's dependencies, so nothing could be imported. It now
+  installs the package itself.
+- The docs showed version 0.1.0; they now show the installed package's
+  version.
+
+**Internal**
+
+- CI builds the docs the way Read the Docs does, with warnings as errors.
+- CI runs the project's locked ruff instead of the latest release.
+
 0.9.0
 -----
 

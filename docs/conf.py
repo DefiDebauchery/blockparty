@@ -1,14 +1,24 @@
+"""Sphinx configuration for blockparty docs."""
+
 import sys
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _package_version
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-"""Sphinx configuration for blockparty docs."""
-
 project = "blockparty"
 copyright = "2026, blockparty contributors"
 author = "DefiDebauchery"
-release = "0.1.0"
+
+# The version comes from the installed package, which hatch-vcs derives from
+# the git tag (e.g. "0.9.1", or "0.9.2.dev3+g1a2b3c4" between releases).
+# Read the Docs and CI install the package; a bare local build may not.
+try:
+    release = _package_version("blockparty")
+except PackageNotFoundError:
+    release = "unknown"
+version = ".".join(release.split(".")[:2])
 
 extensions = [
     "sphinx.ext.autodoc",
