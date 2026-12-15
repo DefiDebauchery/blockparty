@@ -43,10 +43,11 @@ class RateLimitRegistry:
             The :class:`RateLimitBudget` for this credential.
         """
         key = (provider, api_key)
-        if key not in self._budgets:
-            rps = get_rps(tier)
-            self._budgets[key] = RateLimitBudget(rps)
-        return self._budgets[key]
+        budget = self._budgets.get(key)
+        if budget is None:
+            # setdefault is atomic, so concurrent first calls agree on one budget.
+            budget = self._budgets.setdefault(key, RateLimitBudget(get_rps(tier)))
+        return budget
 
     def __len__(self) -> int:
         return len(self._budgets)

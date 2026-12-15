@@ -14,14 +14,16 @@ Usage::
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
+
+from pydantic import TypeAdapter
 
 from blockparty._types import EXPLORER_PRIORITY, ExplorerType
 from blockparty.exceptions import ChainNotFoundError, ExplorerNotFoundError
 from blockparty.models.registry import ChainEntry, ExplorerInfo
 
 _BUNDLED_DATA = Path(__file__).parent / "data" / "chains.json"
+_ENTRIES = TypeAdapter(list[ChainEntry])
 _default_registry: ChainRegistry | None = None
 
 
@@ -67,9 +69,8 @@ class ChainRegistry:
 
     @classmethod
     def _load_from_path(cls, target: Path) -> ChainRegistry:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-        entries = [ChainEntry.model_validate(item) for item in raw]
-        return cls(entries)
+        # Validate straight from bytes: one pass in pydantic-core, no json.loads.
+        return cls(_ENTRIES.validate_json(target.read_bytes()))
 
     # ------------------------------------------------------------------
     # Lookups
@@ -125,20 +126,11 @@ class ChainRegistry:
             ChainNotFoundError: If the chain ID is not in the registry.
             ExplorerNotFoundError: If no matching explorer is available.
         """
-        entry = self.get(chain_id)
-        explorers_by_type = {e.type: e for e in entry.explorers}
-
-        if explorer_type is not None:
-            if explorer_type in explorers_by_type:
-                return explorers_by_type[explorer_type]
-            raise ExplorerNotFoundError(chain_id, explorer_type)
-
-        # Auto-resolve by priority order.
-        for ptype in EXPLORER_PRIORITY:
+        explorers_by_type = {e.type: e for e in self.get(chain_id).explorers}
+        for ptype in (explorer_type,) if explorer_type is not None else EXPLORER_PRIORITY:
             if ptype in explorers_by_type:
                 return explorers_by_type[ptype]
-
-        raise ExplorerNotFoundError(chain_id)
+        raise ExplorerNotFoundError(chain_id, explorer_type)
 
     def __len__(self) -> int:
         return len(self._entries)

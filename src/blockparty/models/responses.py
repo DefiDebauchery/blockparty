@@ -16,7 +16,7 @@ from typing import Generic, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from blockparty._types import CoercedInt, ExplorerType
+from blockparty._types import CoercedInt, ExplorerType, OptionalCoercedInt
 
 T = TypeVar("T")
 
@@ -25,39 +25,44 @@ T = TypeVar("T")
 # ---------------------------------------------------------------------------
 
 
-class ExplorerResponse(BaseModel, Generic[T]):
-    """Wrapper for the explorer API response envelope.
+class _Envelope(BaseModel):
+    """Fields shared by every response envelope.
 
-    The ``status`` field is present on Etherscan and Routescan (``"1"`` for
-    success, ``"0"`` for error) but absent on Blockscout.
+    ``status`` is present on Etherscan and Routescan (``"1"`` for success,
+    ``"0"`` for error) but absent on Blockscout.
 
-    The ``provider`` field is set by the client after a successful API call
-    and indicates which explorer backend actually served the response.  It
-    is ``None`` when the response was constructed directly (e.g. in tests).
+    ``provider`` is set by the client after a successful API call and
+    indicates which explorer backend actually served the response.  It is
+    ``None`` when the response was constructed directly (e.g. in tests).
     """
 
     status: str | None = None
     message: str
-    result: list[T]
     provider: ExplorerType | None = None
 
 
-class ScalarResponse(BaseModel):
+class ExplorerResponse(_Envelope, Generic[T]):
+    """Wrapper for API responses whose ``result`` is a list of records."""
+
+    result: list[T]
+
+
+class ScalarResponse(_Envelope):
     """Wrapper for API responses whose ``result`` is a single scalar value."""
 
-    status: str | None = None
-    message: str
     result: str
-    provider: ExplorerType | None = None
 
 
-class ObjectResponse(BaseModel, Generic[T]):
+class ObjectResponse(_Envelope, Generic[T]):
     """Wrapper for API responses whose ``result`` is a single object."""
 
-    status: str | None = None
-    message: str
     result: T
-    provider: ExplorerType | None = None
+
+
+class _Record(BaseModel):
+    """Base for result records: accept both API aliases and Python field names."""
+
+    model_config = ConfigDict(validate_by_name=True, validate_by_alias=True)
 
 
 # ---------------------------------------------------------------------------
@@ -65,10 +70,8 @@ class ObjectResponse(BaseModel, Generic[T]):
 # ---------------------------------------------------------------------------
 
 
-class NormalTransaction(BaseModel):
+class NormalTransaction(_Record):
     """A normal (external) transaction."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block_number: CoercedInt = Field(alias="blockNumber")
     block_hash: str = Field(alias="blockHash")
@@ -92,15 +95,13 @@ class NormalTransaction(BaseModel):
     is_error: bool = Field(alias="isError")
 
 
-class InternalTransaction(BaseModel):
+class InternalTransaction(_Record):
     """A normalized internal (trace) transaction from any explorer backend.
 
     Fields present on all providers are required.  Fields that are
     provider-specific (``trace_id`` for Etherscan/Routescan, ``index`` for
     Blockscout) are optional.
     """
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block_number: CoercedInt = Field(alias="blockNumber")
     timestamp: CoercedInt = Field(alias="timeStamp")
@@ -114,7 +115,11 @@ class InternalTransaction(BaseModel):
         description="Internal call type (e.g., 'call', 'delegatecall'). Sourced from 'type' (ES/RS) or 'callType' (BS)."
     )
     gas: CoercedInt
-    gas_used: CoercedInt = Field(alias="gasUsed")
+    gas_used: OptionalCoercedInt = Field(
+        default=None,
+        alias="gasUsed",
+        description="Gas used, or None if the provider doesn't report it (e.g. for a call whose parent reverted).",
+    )
     is_error: bool = Field(alias="isError")
     error_code: str = Field(alias="errCode")
 
@@ -126,10 +131,8 @@ class InternalTransaction(BaseModel):
     """Blockscout only.  Positional index of the internal transaction."""
 
 
-class ERC20TokenTransfer(BaseModel):
+class ERC20TokenTransfer(_Record):
     """An ERC-20 token transfer event."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block_number: CoercedInt = Field(alias="blockNumber")
     timestamp: CoercedInt = Field(alias="timeStamp")
@@ -154,10 +157,8 @@ class ERC20TokenTransfer(BaseModel):
     confirmations: CoercedInt
 
 
-class ERC721TokenTransfer(BaseModel):
+class ERC721TokenTransfer(_Record):
     """An ERC-721 (NFT) token transfer event."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block_number: CoercedInt = Field(alias="blockNumber")
     timestamp: CoercedInt = Field(alias="timeStamp")
@@ -182,10 +183,8 @@ class ERC721TokenTransfer(BaseModel):
     confirmations: CoercedInt
 
 
-class ERC1155TokenTransfer(BaseModel):
+class ERC1155TokenTransfer(_Record):
     """An ERC-1155 token transfer event."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block_number: CoercedInt = Field(alias="blockNumber")
     timestamp: CoercedInt = Field(alias="timeStamp")
@@ -210,10 +209,8 @@ class ERC1155TokenTransfer(BaseModel):
     confirmations: CoercedInt
 
 
-class AddressTokenBalance(BaseModel):
+class AddressTokenBalance(_Record):
     """ERC-20 token holding for an address."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     token_address: str = Field(alias="TokenAddress")
     token_name: str = Field(alias="TokenName")
@@ -223,29 +220,23 @@ class AddressTokenBalance(BaseModel):
     token_price_usd: str = Field(default="", alias="TokenPriceUSD")
 
 
-class AddressNFTInventory(BaseModel):
+class AddressNFTInventory(_Record):
     """ERC-721 token inventory entry."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     token_address: str = Field(alias="TokenAddress")
     token_id: str = Field(alias="TokenId")
 
 
-class MinedBlock(BaseModel):
+class MinedBlock(_Record):
     """A block validated by an address."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block_number: CoercedInt = Field(alias="blockNumber")
     timestamp: CoercedInt = Field(alias="timeStamp")
     block_reward: str = Field(alias="blockReward")
 
 
-class BeaconWithdrawal(BaseModel):
+class BeaconWithdrawal(_Record):
     """A beacon chain withdrawal transaction."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     withdrawal_index: CoercedInt = Field(alias="withdrawalIndex")
     validator_index: CoercedInt = Field(alias="validatorIndex")
@@ -255,10 +246,8 @@ class BeaconWithdrawal(BaseModel):
     timestamp: CoercedInt
 
 
-class FundedBy(BaseModel):
+class FundedBy(_Record):
     """Address funding origin info."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block: CoercedInt
     timestamp: CoercedInt = Field(alias="timeStamp")
@@ -267,10 +256,8 @@ class FundedBy(BaseModel):
     value: CoercedInt
 
 
-class DepositTransaction(BaseModel):
+class DepositTransaction(_Record):
     """A deposit transaction (L2 chains)."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block_number: CoercedInt = Field(alias="blockNumber")
     timestamp: CoercedInt = Field(alias="timeStamp")
@@ -289,10 +276,8 @@ class DepositTransaction(BaseModel):
     txreceipt_status: str = Field(default="", alias="txreceipt_status")
 
 
-class PlasmaDeposit(BaseModel):
+class PlasmaDeposit(_Record):
     """A Plasma deposit transaction."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     hash: str
     block_number: CoercedInt = Field(alias="blockNumber")
@@ -311,10 +296,8 @@ class PlasmaDeposit(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class ContractCreation(BaseModel):
+class ContractCreation(_Record):
     """Contract creator and creation tx info."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     contract_address: str = Field(alias="contractAddress")
     contract_creator: str = Field(alias="contractCreator")
@@ -325,10 +308,8 @@ class ContractCreation(BaseModel):
     creation_bytecode: str = Field(default="", alias="creationBytecode")
 
 
-class ContractSourceCode(BaseModel):
+class ContractSourceCode(_Record):
     """Verified contract source code information."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     source_code: str = Field(alias="SourceCode")
     abi: str = Field(alias="ABI")
@@ -351,16 +332,14 @@ class ContractSourceCode(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class TransactionStatus(BaseModel):
+class TransactionStatus(_Record):
     """Contract execution status for a transaction."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     is_error: str = Field(alias="isError")
     err_description: str = Field(default="", alias="errDescription")
 
 
-class TransactionReceiptStatus(BaseModel):
+class TransactionReceiptStatus(_Record):
     """Transaction receipt status."""
 
     status: str
@@ -371,10 +350,8 @@ class TransactionReceiptStatus(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class BlockReward(BaseModel):
+class BlockReward(_Record):
     """Block and uncle rewards."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     block_number: CoercedInt = Field(alias="blockNumber")
     timestamp: CoercedInt = Field(alias="timeStamp")
@@ -389,10 +366,8 @@ class BlockReward(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class EventLog(BaseModel):
+class EventLog(_Record):
     """An event log entry."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     address: str
     topics: list[str]
@@ -412,10 +387,8 @@ class EventLog(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class GasOracle(BaseModel):
+class GasOracle(_Record):
     """Current gas price recommendations."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     last_block: str = Field(alias="LastBlock")
     safe_gas_price: str = Field(alias="SafeGasPrice")
@@ -430,10 +403,8 @@ class GasOracle(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class EthPrice(BaseModel):
+class EthPrice(_Record):
     """Current native token price."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     ethbtc: str
     ethbtc_timestamp: str
@@ -441,10 +412,8 @@ class EthPrice(BaseModel):
     ethusd_timestamp: str
 
 
-class EthSupply2(BaseModel):
+class EthSupply2(_Record):
     """Extended Ether supply info."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     eth_supply: str = Field(alias="EthSupply")
     eth2_staking: str = Field(alias="Eth2Staking")
@@ -452,32 +421,28 @@ class EthSupply2(BaseModel):
     withdrawn_total: str = Field(alias="WithdrawnTotal")
 
 
-class NodeCount(BaseModel):
+class NodeCount(_Record):
     """Total Ethereum node count."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     utc_date: str = Field(alias="UTCDate")
     total_node_count: CoercedInt = Field(alias="TotalNodeCount")
 
 
-class DailyStatistic(BaseModel):
+class DailyStatistic(_Record):
     """Generic daily statistic entry used by multiple stats endpoints.
 
     The ``value`` field contains the stat-specific metric.  Use the endpoint
     context to interpret what it represents (block size, gas price, etc.).
     """
 
-    model_config = ConfigDict(populate_by_name=True, extra="allow")
+    model_config = ConfigDict(extra="allow")
 
     utc_date: str = Field(alias="UTCDate")
     unix_timestamp: CoercedInt = Field(alias="unixTimeStamp")
 
 
-class ChainListEntry(BaseModel):
+class ChainListEntry(_Record):
     """A chain from the Etherscan chainlist endpoint."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     chainname: str
     chainid: str
@@ -492,29 +457,23 @@ class ChainListEntry(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class TokenHolderEntry(BaseModel):
+class TokenHolderEntry(_Record):
     """A token holder from the token holder list endpoint."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     token_holder_address: str = Field(alias="TokenHolderAddress")
     token_holder_quantity: str = Field(alias="TokenHolderQuantity")
 
 
-class TopTokenHolder(BaseModel):
+class TopTokenHolder(_Record):
     """A top token holder entry."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     token_holder_address: str = Field(alias="TokenHolderAddress")
     token_holder_quantity: str = Field(alias="TokenHolderQuantity")
     token_holder_address_type: str = Field(default="", alias="TokenHolderAddressType")
 
 
-class TokenInfo(BaseModel):
+class TokenInfo(_Record):
     """Token project information and social links."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     contract_address: str = Field(alias="contractAddress")
     token_name: str = Field(alias="tokenName")

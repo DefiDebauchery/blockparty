@@ -24,6 +24,9 @@ jobs:
       - name: Ruff format check
         run: uvx ruff format --check .
 
+      - name: Mypy (strict)
+        run: uv run --dev mypy src
+
   test:
     needs: lint
     runs-on: ubuntu-latest

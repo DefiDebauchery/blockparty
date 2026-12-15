@@ -52,57 +52,48 @@ class ExplorerURLs:
         self._chain_id = chain_id
         self._is_testnet = is_testnet
 
-    def _routescan_url(self, path: str, *, needs_chainid: bool = False) -> str:
-        """Build a Routescan URL, preferring vanity when available.
+    def _url(self, path: str, *, needs_chainid: bool = False) -> str:
+        """Build a frontend URL for *path* on this explorer.
 
-        For ``/block/`` paths, ``chainid`` is always appended (per Routescan docs).
-        For other paths, ``chainid`` is only appended on the generic hostname.
+        Routescan prefers the vanity hostname when available.  On the generic
+        ``routescan.io`` host, ``chainid`` is always appended; on vanity hosts
+        it is only appended when *needs_chainid* is set (``/block/`` pages,
+        per Routescan docs).
         """
+        if self._type != "routescan":
+            return f"{self._base}{path}"
+
         if self._vanity:
             url = f"{self._vanity}{path}"
-            if needs_chainid and self._chain_id is not None:
-                url += f"?chainid={self._chain_id}"
-            return url
-
-        # Generic pattern: routescan.io or testnet.routescan.io
-        base = "https://testnet.routescan.io" if self._is_testnet else "https://routescan.io"
-        url = f"{base}{path}"
-        if self._chain_id is not None:
-            url += f"?chainid={self._chain_id}"
-        return url
+            if not needs_chainid:
+                return url
+        else:
+            base = "https://testnet.routescan.io" if self._is_testnet else "https://routescan.io"
+            url = f"{base}{path}"
+        return url if self._chain_id is None else f"{url}?chainid={self._chain_id}"
 
     def address(self, address: str) -> str:
         """URL for an address page."""
-        if self._type == "routescan":
-            return self._routescan_url(f"/address/{address}")
-        return f"{self._base}/address/{address}"
+        return self._url(f"/address/{address}")
 
     def tx(self, tx_hash: str) -> str:
         """URL for a transaction page."""
-        if self._type == "routescan":
-            return self._routescan_url(f"/tx/{tx_hash}")
-        return f"{self._base}/tx/{tx_hash}"
+        return self._url(f"/tx/{tx_hash}")
 
     def token(self, token_address: str) -> str:
         """URL for a token page."""
-        if self._type == "routescan":
-            return self._routescan_url(f"/token/{token_address}")
-        return f"{self._base}/token/{token_address}"
+        return self._url(f"/token/{token_address}")
 
     def block(self, block_number: int) -> str:
         """URL for a block page.
 
         Note: Routescan ``/block/`` always requires ``chainid`` even on vanity hosts.
         """
-        if self._type == "routescan":
-            return self._routescan_url(f"/block/{block_number}", needs_chainid=True)
-        return f"{self._base}/block/{block_number}"
+        return self._url(f"/block/{block_number}", needs_chainid=True)
 
     def blocks(self) -> str:
         """URL for the blocks listing page."""
-        if self._type == "routescan":
-            return self._routescan_url("/blocks")
-        return f"{self._base}/blocks"
+        return self._url("/blocks")
 
     def __repr__(self) -> str:
         return f"ExplorerURLs(type={self._type!r}, base={self._base!r})"

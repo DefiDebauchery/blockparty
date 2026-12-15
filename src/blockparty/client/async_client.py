@@ -2,7 +2,7 @@
 
 Usage::
 
-    async with AsyncBlockpartyClient(chain_id=8453) as client:
+    async with AsyncBlockpartyClient(chain_id=1) as client:
         response = await client.get_internal_transactions(
             address="0x...", start_block=7775467, limit=10, sort="asc",
         )
@@ -18,24 +18,17 @@ With shared providers::
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from blockparty._types import ExplorerType
-from blockparty.client._base import BlockpartyClientBase, emit_fallback_warning
-from blockparty.client._endpoints import (
-    ENDPOINT_REGISTRY,
-    build_call_kwargs,
-    parse_endpoint_response,
-)
-from blockparty.client._middleware import ResponseCache
+from blockparty.client._base import BlockpartyClientBase
+from blockparty.client._middleware import RetryConfig
 from blockparty.client._transport import (
     AsyncTransport,
-    TransportError,
-    TransportHTTPError,
-    create_async_transport,
+    LazyAsyncTransport,
     wrap_async_transport,
 )
-from blockparty.exceptions import ExplorerNotFoundError, PoolExhaustedError
 from blockparty.models.responses import (
     AddressNFTInventory,
     AddressTokenBalance,
@@ -68,7 +61,7 @@ from blockparty.models.responses import (
     TransactionReceiptStatus,
     TransactionStatus,
 )
-from blockparty.pool._base import ProviderSet, is_fallback_eligible
+from blockparty.pool._base import ProviderSet
 from blockparty.ratelimit.tiers import TierSpec
 from blockparty.registry.chain_registry import ChainRegistry
 
@@ -94,6 +87,8 @@ class AsyncBlockpartyClient(BlockpartyClientBase):
             ``httpx.AsyncClient``.  When provided, blockparty does NOT close
             it — the caller is responsible for lifecycle management.
         cache_ttl: Response cache TTL in seconds (0 disables).
+        retry: Backoff policy used when *every* provider fails transiently
+            (see :class:`~blockparty.RetryConfig`).  ``None`` disables retries.
         registry: Custom chain registry (bundled snapshot used if omitted).
     """
 
@@ -108,6 +103,7 @@ class AsyncBlockpartyClient(BlockpartyClientBase):
         http_backend: Literal["aiohttp", "httpx"] = "aiohttp",
         transport: Any = None,
         cache_ttl: int = 30,
+        retry: RetryConfig | None = RetryConfig(),
         registry: ChainRegistry | None = None,
     ) -> None:
         super().__init__(
@@ -116,40 +112,30 @@ class AsyncBlockpartyClient(BlockpartyClientBase):
             explorer_type=explorer_type,
             api_key=api_key,
             tier=tier,
-            http_backend=http_backend,
-            transport=transport,
             cache_ttl=cache_ttl,
+            retry=retry,
             registry=registry,
         )
-        # Transport — created lazily or wrapped from user-provided session.
-        self._transport: AsyncTransport | None = None
-        self._owns_transport: bool = False
+        # A user-provided session is wrapped (and never closed by us); otherwise
+        # we own a transport whose session is opened on first request.
+        self._owns_transport = transport is None
+        self._transport: AsyncTransport = (
+            LazyAsyncTransport(http_backend) if transport is None else wrap_async_transport(transport)
+        )
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
-    def _ensure_transport(self) -> AsyncTransport:
-        if self._transport is None:
-            if self._user_transport is not None:
-                self._transport = wrap_async_transport(self._user_transport)
-                self._owns_transport = False
-            else:
-                self._transport, self._owns_transport = create_async_transport(
-                    self._http_backend,
-                )
-        return self._transport
-
     async def close(self) -> None:
         """Close the underlying HTTP session (if we own it)."""
-        if self._transport is not None and self._owns_transport:
+        if self._owns_transport:
             await self._transport.close()
-        self._transport = None
 
     async def __aenter__(self) -> AsyncBlockpartyClient:
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         await self.close()
 
     # ------------------------------------------------------------------
@@ -163,71 +149,42 @@ class AsyncBlockpartyClient(BlockpartyClientBase):
         force_refresh: bool = False,
         **kwargs: Any,
     ) -> Any:
-        """Build params, try each provider with fallback, parse response.
+        """Try each resolved provider in order until one returns a valid response.
 
-        Rate limiting is enforced via the shared RateLimitBudget before
-        each HTTP call.  The transport is a dumb pipe that sends GET
-        requests and returns JSON.
+        A *round* tries every provider once, falling back immediately on
+        failure.  If every provider in a round failed transiently, the round
+        is repeated after a backoff, as configured by ``retry``.
+
+        Only the I/O lives here (rate-limit wait, HTTP call, backoff sleep);
+        request building, caching, parsing, and fallback/retry bookkeeping are
+        shared by both clients via :class:`BlockpartyClientBase`.
         """
-        ep = ENDPOINT_REGISTRY[ep_name]
-        transport = self._ensure_transport()
+        ep, api_params = self._prepare(ep_name, kwargs)
         errors: list[tuple[ExplorerType, Exception]] = []
+        retries = 0
 
-        for rp in self._resolved:
-            # Build API params — maps Python names to API names, drops None.
-            api_params = build_call_kwargs(ep, dict(kwargs))
-            built = rp.backend.build_request_params(
-                api_key=rp.credential.api_key,
-                **api_params,
-            )
+        while True:
+            round_start = len(errors)
+            for rp in self._resolved:
+                if self._skip_unavailable(errors, rp):
+                    continue
+                params = self._request_params(rp, api_params)
+                if not force_refresh and (cached := self._from_cache(ep, rp, params)) is not None:
+                    return cached
 
-            # Check cache.
-            cache_key = ResponseCache.make_key(built)
-            if not force_refresh:
-                cached = self._cache.get(cache_key)
-                if cached is not None:
-                    result = parse_endpoint_response(ep, cached, rp.backend)
-                    result.provider = rp.credential.type
-                    return result
+                # Rate limit — shared across all clients with same (provider, key).
+                await rp.budget.acquire()
+                try:
+                    data = await self._transport.request("GET", rp.explorer_info.api_url, params=params)
+                    return self._accept(ep, rp, params, data)
+                except Exception as exc:
+                    self._record_failure(errors, rp, exc)
 
-            # Rate limit — shared across all clients with same (provider, key).
-            await rp.budget.acquire()
-
-            # HTTP call.
-            try:
-                data = await transport.request(
-                    "GET",
-                    rp.explorer_info.api_url,
-                    params=built,
-                )
-            except TransportHTTPError as exc:
-                if not is_fallback_eligible(exc):
-                    raise
-                errors.append((rp.credential.type, exc))
-                emit_fallback_warning(rp, self._chain_id, exc)
-                continue
-            except TransportError as exc:
-                errors.append((rp.credential.type, exc))
-                emit_fallback_warning(rp, self._chain_id, exc)
-                continue
-
-            # Parse response — may raise ExplorerAPIError.
-            try:
-                result = parse_endpoint_response(ep, data, rp.backend)
-            except Exception as exc:
-                if not is_fallback_eligible(exc):
-                    raise
-                errors.append((rp.credential.type, exc))
-                emit_fallback_warning(rp, self._chain_id, exc)
-                continue
-
-            self._cache.set(cache_key, data)
-            result.provider = rp.credential.type
-            return result
-
-        if errors:
-            raise PoolExhaustedError(errors)
-        raise ExplorerNotFoundError(self._chain_id)
+            delay = self._retry_delay(errors[round_start:], retries)
+            if delay is None:
+                self._exhausted(errors)
+            await asyncio.sleep(delay)
+            retries += 1
 
     # ------------------------------------------------------------------
     # Account endpoints

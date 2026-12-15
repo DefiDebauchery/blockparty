@@ -26,3 +26,12 @@ class AuthFallbackWarning(FallbackWarning):
     ``FallbackWarning`` catches both transient and auth-triggered fallbacks.
     A more targeted filter on ``AuthFallbackWarning`` catches only auth issues.
     """
+
+
+class RetryWarning(FallbackWarning):
+    """Every provider failed transiently, so the request is being retried after a backoff.
+
+    Emitted once per retry round (see :class:`~blockparty.RetryConfig`).  It
+    subclasses :class:`FallbackWarning`, so existing ``FallbackWarning``
+    filters also cover retries; filter on ``RetryWarning`` to target them alone.
+    """

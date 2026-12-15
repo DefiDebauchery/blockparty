@@ -27,6 +27,15 @@ class ExplorerInfo(BaseModel):
         hosted_by: Blockscout's hosting indicator (``"blockscout"`` for
             Blockscout-hosted instances, ``"self"`` for community-hosted).
             ``None`` for other providers.
+        requires_api_key: Blockscout only.  ``True`` for chains served
+            through Blockscout's own API (``api.blockscout.com``), which
+            rejects requests without a key.  ``False`` for independently
+            hosted Blockscout instances, which are never sent a key.
+            ``None`` for other providers.
+        plans_allowed: Blockscout only.  For chains Blockscout restricts to
+            paid plans, the plans that may use them, as
+            :class:`~blockparty.BlockscoutTier` values (e.g.
+            ``["builder", "business", "pro"]``).  ``None`` when any plan may.
     """
 
     type: ExplorerType
@@ -35,6 +44,8 @@ class ExplorerInfo(BaseModel):
     frontend_url_vanity: str | None = None
     status: int | None = None
     hosted_by: str | None = None
+    requires_api_key: bool | None = None
+    plans_allowed: list[str] | None = None
 
 
 class ChainEntry(BaseModel):

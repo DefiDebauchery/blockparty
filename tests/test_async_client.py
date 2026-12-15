@@ -104,6 +104,7 @@ class TestAsyncClientAPICalls:
         mock_async_transport.set_response("etherscan.io", _ok_response("172774397764"))
         async with AsyncBlockpartyClient(
             chain_id=1,
+            api_key="K",
             registry=mock_registry,
             transport=mock_async_transport,
         ) as client:
@@ -122,6 +123,7 @@ class TestAsyncClientAPICalls:
         mock_async_transport.set_response("etherscan.io", _internal_tx_response())
         async with AsyncBlockpartyClient(
             chain_id=1,
+            api_key="K",
             registry=mock_registry,
             transport=mock_async_transport,
         ) as client:
@@ -155,6 +157,7 @@ class TestAsyncClientAPICalls:
         )
         async with AsyncBlockpartyClient(
             chain_id=1,
+            api_key="K",
             registry=mock_registry,
             transport=mock_async_transport,
         ) as client:
@@ -308,6 +311,7 @@ class TestAsyncClientFallback:
             providers=providers,
             registry=mock_registry,
             transport=mock_async_transport,
+            retry=None,  # single round; retry rounds are covered in test_retry.py
         ) as client:
             with pytest.raises(PoolExhaustedError) as exc_info:
                 await client.get_balance(address="0xABC")
@@ -400,6 +404,7 @@ class TestAsyncClientProviderStamp:
         mock_async_transport.set_response("etherscan.io", _ok_response("12345"))
         async with AsyncBlockpartyClient(
             chain_id=1,
+            api_key="K",
             registry=mock_registry,
             transport=mock_async_transport,
             cache_ttl=60,
@@ -452,3 +457,94 @@ class TestAsyncClientProviderStamp:
             from_none = client.urls_for(None)
 
         assert preferred.address("0x1") == from_none.address("0x1")
+
+
+class TestInternalTransactionsByHash:
+    async def test_hash_filled_when_provider_omits_it(self, mock_registry, mock_async_transport):
+        row = _internal_tx_response()["result"][0]
+        del row["hash"]
+        mock_async_transport.set_response("etherscan.io", {"status": "1", "message": "OK", "result": [row]})
+        client = AsyncBlockpartyClient(
+            chain_id=1, explorer_type="etherscan", registry=mock_registry, transport=mock_async_transport
+        )
+        resp = await client.get_internal_transactions_by_hash(txhash="0xfeed")
+        assert resp.result[0].hash == "0xfeed"
+        assert resp.provider == "etherscan"
+
+
+class TestFallbackWarningLocation:
+    async def test_warning_points_at_caller(self, mock_registry, mock_async_transport):
+        mock_async_transport.set_response("etherscan.io", _error_response("NOTOK", "Max rate limit reached"))
+        mock_async_transport.set_response("routescan.io", _ok_response("1"))
+        providers = ProviderSet(
+            [ProviderCredential(type="etherscan", api_key="K"), ProviderCredential(type="routescan")]
+        )
+        client = AsyncBlockpartyClient(
+            chain_id=1, providers=providers, registry=mock_registry, transport=mock_async_transport
+        )
+        with pytest.warns(FallbackWarning) as record:
+            await client.get_balance(address="0xABC")
+        assert record[0].filename == __file__
+
+
+class TestCacheIsPerProvider:
+    async def test_keyless_providers_do_not_share_cache_entries(self):
+        """Two keyless providers send identical params; one's cached payload must
+        never be served (and parsed) as the other's."""
+        from blockparty.client._transport import TransportHTTPError
+        from blockparty.models.registry import ChainEntry, ExplorerInfo
+        from blockparty.registry.chain_registry import ChainRegistry
+
+        registry = ChainRegistry(
+            [
+                ChainEntry(
+                    chain_id=7,
+                    name="X",
+                    explorers=[
+                        ExplorerInfo(type="routescan", api_url="https://routescan.test/api", frontend_url="https://r/"),
+                        ExplorerInfo(
+                            type="blockscout",
+                            api_url="https://indie.test/api",
+                            frontend_url="https://b/",
+                            requires_api_key=False,
+                        ),
+                    ],
+                )
+            ]
+        )
+        # Blockscout-style row: transactionHash, which only BlockscoutBackend remaps to hash.
+        row = {"blockNumber": "1", "timeStamp": "1", "transactionHash": "0xabc", "from": "0xA", "to": "0xB",
+               "value": "0", "contractAddress": "", "input": "", "type": "call", "gas": "1", "gasUsed": "1",
+               "isError": "0", "errCode": ""}  # fmt: skip
+        calls: list[str] = []
+
+        class Transport:
+            async def request(self, method, url, *, params):
+                calls.append(url)
+                if "routescan" not in url:
+                    return {"message": "OK", "result": [row]}
+                if len(calls) == 1:
+                    raise TransportHTTPError(503)  # Routescan is down for the first call only
+                etherscan_row = {**row, "hash": row["transactionHash"]}
+                del etherscan_row["transactionHash"]
+                return {"status": "1", "message": "OK", "result": [etherscan_row]}
+
+            async def close(self):
+                pass
+
+        client = AsyncBlockpartyClient(
+            chain_id=7,
+            providers=ProviderSet([ProviderCredential(type="routescan"), ProviderCredential(type="blockscout")]),
+            registry=registry,
+            transport=Transport(),
+            retry=None,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            first = await client.get_internal_transactions(address="0xA")
+            second = await client.get_internal_transactions(address="0xA")
+
+        assert first.provider == "blockscout"
+        # Routescan has no cache entry of its own, so it's asked (and answers) this time.
+        assert calls == ["https://routescan.test/api", "https://indie.test/api", "https://routescan.test/api"]
+        assert second.provider == "routescan"

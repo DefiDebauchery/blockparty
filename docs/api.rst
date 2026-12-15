@@ -161,6 +161,9 @@ Provider Configuration
 .. autoclass:: blockparty.pool._base.ProviderSet
    :members:
 
+.. autoclass:: blockparty.RetryConfig
+   :members: delay, should_retry, should_retry_status
+
 Response Models
 ---------------
 
@@ -262,3 +265,4 @@ Warnings
 
 .. autoclass:: blockparty.FallbackWarning
 .. autoclass:: blockparty.AuthFallbackWarning
+.. autoclass:: blockparty.RetryWarning

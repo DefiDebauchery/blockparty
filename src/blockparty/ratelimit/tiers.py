@@ -14,7 +14,21 @@ from dataclasses import dataclass
 from enum import Enum
 
 
-class EtherscanTier(Enum):
+class _Tier(Enum):
+    """Shared behaviour for provider tier enums (``rps`` / ``rpd`` lookups)."""
+
+    @property
+    def rps(self) -> int:
+        """Requests per second for this tier."""
+        return _LIMITS[self][0]
+
+    @property
+    def rpd(self) -> int:
+        """Requests per day for this tier."""
+        return _LIMITS[self][1]
+
+
+class EtherscanTier(_Tier):
     """Etherscan API plan tiers with their rate limits."""
 
     FREE = "free"  # 3 rps / 100K rpd
@@ -23,27 +37,8 @@ class EtherscanTier(Enum):
     ADVANCED = "advanced"  # 20 rps / 500K rpd
     PROFESSIONAL = "pro"  # 30 rps / 1M rpd
 
-    @property
-    def rps(self) -> int:
-        """Requests per second for this tier."""
-        return _ETHERSCAN_LIMITS[self][0]
 
-    @property
-    def rpd(self) -> int:
-        """Requests per day for this tier."""
-        return _ETHERSCAN_LIMITS[self][1]
-
-
-_ETHERSCAN_LIMITS: dict[EtherscanTier, tuple[int, int]] = {
-    EtherscanTier.FREE: (3, 100_000),
-    EtherscanTier.LITE: (5, 100_000),
-    EtherscanTier.STANDARD: (10, 200_000),
-    EtherscanTier.ADVANCED: (20, 500_000),
-    EtherscanTier.PROFESSIONAL: (30, 1_000_000),
-}
-
-
-class RoutescanTier(Enum):
+class RoutescanTier(_Tier):
     """Routescan API plan tiers with their rate limits."""
 
     ANONYMOUS = "anonymous"  # 2 rps / 10K rpd (no key)
@@ -53,53 +48,50 @@ class RoutescanTier(Enum):
     PROFESSIONAL = "pro"  # 30 rps / 1M rpd
     PRO_PLUS = "pro_plus"  # 30 rps / 1.5M rpd
 
-    @property
-    def rps(self) -> int:
-        """Requests per second for this tier."""
-        return _ROUTESCAN_LIMITS[self][0]
 
-    @property
-    def rpd(self) -> int:
-        """Requests per day for this tier."""
-        return _ROUTESCAN_LIMITS[self][1]
+class BlockscoutTier(_Tier):
+    """Blockscout API plan tiers (``api.blockscout.com``).
+
+    Every plan, including Free, requires an API key.  Blockscout meters
+    *credits* rather than requests (most calls cost 20), and only the Free
+    allowance resets daily; paid allowances are monthly.  ``rpd`` is
+    therefore an estimate: the plan's credits at 20 per call, with monthly
+    allowances spread over 30 days.
+
+    The tier also tells blockparty your plan, which decides the chains a
+    credential may use: some need a paid plan.  A Blockscout credential
+    without a tier is taken to be on ``FREE``, so on a paid plan, set it.
+
+    Enterprise plans have custom limits; use :class:`CustomRateLimit`, which
+    leaves the plan unknown, so every chain is tried.  Independently hosted
+    Blockscout explorers set their own limits; leave ``tier`` unset (5 rps)
+    or use :class:`CustomRateLimit` for those.
+    """
+
+    FREE = "free"  # 5 rps / 100K credits per day
+    BUILDER = "builder"  # 15 rps / 100M credits per month
+    PRO = "pro"  # 30 rps / 500M credits per month
+    BUSINESS = "business"  # 50 rps / 3B credits per month
 
 
-_ROUTESCAN_LIMITS: dict[RoutescanTier, tuple[int, int]] = {
+# (requests per second, requests per day) for every known tier.
+_LIMITS: dict[_Tier, tuple[int, int]] = {
+    EtherscanTier.FREE: (3, 100_000),
+    EtherscanTier.LITE: (5, 100_000),
+    EtherscanTier.STANDARD: (10, 200_000),
+    EtherscanTier.ADVANCED: (20, 500_000),
+    EtherscanTier.PROFESSIONAL: (30, 1_000_000),
     RoutescanTier.ANONYMOUS: (2, 10_000),
     RoutescanTier.FREE: (5, 100_000),
     RoutescanTier.STANDARD: (10, 200_000),
     RoutescanTier.ADVANCED: (20, 500_000),
     RoutescanTier.PROFESSIONAL: (30, 1_000_000),
     RoutescanTier.PRO_PLUS: (30, 1_500_000),
-}
-
-
-class BlockscoutTier(Enum):
-    """Blockscout API access tiers.
-
-    Blockscout dynamically communicates rate limits via response headers
-    (``X-Ratelimit-*``), so these tiers serve only as *initial* bucket
-    configuration.  The rate limit middleware adapts from headers on every
-    response.
-    """
-
-    ANONYMOUS = "anonymous"  # ~5 rps
-    KEYED = "keyed"  # ~10 rps
-
-    @property
-    def rps(self) -> int:
-        """Requests per second for this tier."""
-        return _BLOCKSCOUT_LIMITS[self][0]
-
-    @property
-    def rpd(self) -> int:
-        """Requests per day for this tier."""
-        return _BLOCKSCOUT_LIMITS[self][1]
-
-
-_BLOCKSCOUT_LIMITS: dict[BlockscoutTier, tuple[int, int]] = {
-    BlockscoutTier.ANONYMOUS: (5, 100_000),
-    BlockscoutTier.KEYED: (10, 200_000),
+    # Blockscout rpd = credits / 20 per call; monthly allowances / 30 days.
+    BlockscoutTier.FREE: (5, 5_000),
+    BlockscoutTier.BUILDER: (15, 166_666),
+    BlockscoutTier.PRO: (30, 833_333),
+    BlockscoutTier.BUSINESS: (50, 5_000_000),
 }
 
 
@@ -127,17 +119,9 @@ TierSpec = EtherscanTier | RoutescanTier | BlockscoutTier | CustomRateLimit | No
 
 def get_rps(tier: TierSpec) -> int:
     """Extract requests-per-second from any tier specification."""
-    if tier is None:
-        return 5  # conservative default
-    if isinstance(tier, CustomRateLimit):
-        return tier.rps
-    return tier.rps  # all enums have .rps
+    return 5 if tier is None else tier.rps  # 5 = conservative default
 
 
 def get_rpd(tier: TierSpec) -> int:
     """Extract requests-per-day from any tier specification."""
-    if tier is None:
-        return 100_000  # conservative default
-    if isinstance(tier, CustomRateLimit):
-        return tier.rpd
-    return tier.rpd  # all enums have .rpd
+    return 100_000 if tier is None else tier.rpd  # conservative default

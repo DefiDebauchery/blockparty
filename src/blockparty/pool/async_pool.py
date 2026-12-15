@@ -10,7 +10,7 @@ Usage::
         credentials=[
             ProviderCredential(type="etherscan", api_key="KEY", tier=EtherscanTier.STANDARD),
             ProviderCredential(type="routescan", tier=RoutescanTier.ANONYMOUS),
-            ProviderCredential(type="blockscout"),
+            ProviderCredential(type="blockscout", api_key="BLOCKSCOUT_KEY"),
         ],
     ) as pool:
         response = await pool.get_internal_transactions(chain_id=8453, address="0x...")
@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from blockparty.client._middleware import RetryConfig
+from blockparty.client._transport import LazyAsyncTransport
 from blockparty.client.async_client import AsyncBlockpartyClient
 from blockparty.models.responses import (
     ContractSourceCode,
@@ -47,11 +49,17 @@ class AsyncBlockpartyPool(BlockpartyPoolBase[AsyncBlockpartyClient]):
         credentials: Ordered list of provider credentials.
         providers: A pre-built :class:`ProviderSet` (alternative to *credentials*).
         http_backend: HTTP library to use: ``"aiohttp"`` (default) or ``"httpx"``.
+        transport: A pre-created ``aiohttp.ClientSession`` or
+            ``httpx.AsyncClient`` shared by every chain's client.  When
+            provided, blockparty does NOT close it.  Otherwise the pool opens
+            one session on first request and shares it across all chains.
         cache_ttl: Response cache TTL passed to created clients.
+        retry: Retry policy passed to created clients (``None`` disables).
         registry: Custom chain registry (bundled snapshot used if omitted).
     """
 
     _client_class = AsyncBlockpartyClient
+    _lazy_transport_class = LazyAsyncTransport
 
     def __init__(
         self,
@@ -59,14 +67,18 @@ class AsyncBlockpartyPool(BlockpartyPoolBase[AsyncBlockpartyClient]):
         *,
         providers: ProviderSet | None = None,
         http_backend: Literal["aiohttp", "httpx"] = "aiohttp",
+        transport: Any = None,
         cache_ttl: int = 30,
+        retry: RetryConfig | None = RetryConfig(),
         registry: ChainRegistry | None = None,
     ) -> None:
         super().__init__(
             credentials,
             providers=providers,
             http_backend=http_backend,
+            transport=transport,
             cache_ttl=cache_ttl,
+            retry=retry,
             registry=registry,
         )
 
@@ -75,15 +87,15 @@ class AsyncBlockpartyPool(BlockpartyPoolBase[AsyncBlockpartyClient]):
     # ------------------------------------------------------------------
 
     async def close(self) -> None:
-        """Close all cached client sessions."""
-        for client in self._clients.values():
-            await client.close()
+        """Close the shared HTTP session (if the pool owns it) and drop cached clients."""
         self._clients.clear()
+        if self._owns_transport:
+            await self._transport.close()
 
     async def __aenter__(self) -> AsyncBlockpartyPool:
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         await self.close()
 
     # ------------------------------------------------------------------

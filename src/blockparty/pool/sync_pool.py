@@ -1,3 +1,4 @@
+# This file is generated from async_pool.py by tools/unasync.py — do not edit.
 """Sync connection pool — convenience wrapper over ProviderSet.
 
 Creates and caches :class:`SyncBlockpartyClient` instances per chain.
@@ -10,7 +11,7 @@ Usage::
         credentials=[
             ProviderCredential(type="etherscan", api_key="KEY", tier=EtherscanTier.STANDARD),
             ProviderCredential(type="routescan", tier=RoutescanTier.ANONYMOUS),
-            ProviderCredential(type="blockscout"),
+            ProviderCredential(type="blockscout", api_key="BLOCKSCOUT_KEY"),
         ],
     ) as pool:
         response = pool.get_internal_transactions(chain_id=8453, address="0x...")
@@ -20,6 +21,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from blockparty.client._middleware import RetryConfig
+from blockparty.client._transport import LazySyncTransport
 from blockparty.client.sync_client import SyncBlockpartyClient
 from blockparty.models.responses import (
     ContractSourceCode,
@@ -47,11 +50,17 @@ class SyncBlockpartyPool(BlockpartyPoolBase[SyncBlockpartyClient]):
         credentials: Ordered list of provider credentials.
         providers: A pre-built :class:`ProviderSet` (alternative to *credentials*).
         http_backend: HTTP library to use: ``"requests"`` (default) or ``"httpx"``.
+        transport: A pre-created ``requests.Session`` or
+            ``httpx.Client`` shared by every chain's client.  When
+            provided, blockparty does NOT close it.  Otherwise the pool opens
+            one session on first request and shares it across all chains.
         cache_ttl: Response cache TTL passed to created clients.
+        retry: Retry policy passed to created clients (``None`` disables).
         registry: Custom chain registry (bundled snapshot used if omitted).
     """
 
     _client_class = SyncBlockpartyClient
+    _lazy_transport_class = LazySyncTransport
 
     def __init__(
         self,
@@ -59,14 +68,18 @@ class SyncBlockpartyPool(BlockpartyPoolBase[SyncBlockpartyClient]):
         *,
         providers: ProviderSet | None = None,
         http_backend: Literal["requests", "httpx"] = "requests",
+        transport: Any = None,
         cache_ttl: int = 30,
+        retry: RetryConfig | None = RetryConfig(),
         registry: ChainRegistry | None = None,
     ) -> None:
         super().__init__(
             credentials,
             providers=providers,
             http_backend=http_backend,
+            transport=transport,
             cache_ttl=cache_ttl,
+            retry=retry,
             registry=registry,
         )
 
@@ -75,15 +88,15 @@ class SyncBlockpartyPool(BlockpartyPoolBase[SyncBlockpartyClient]):
     # ------------------------------------------------------------------
 
     def close(self) -> None:
-        """Close all cached client sessions."""
-        for client in self._clients.values():
-            client.close()
+        """Close the shared HTTP session (if the pool owns it) and drop cached clients."""
         self._clients.clear()
+        if self._owns_transport:
+            self._transport.close()
 
     def __enter__(self) -> SyncBlockpartyPool:
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
     # ------------------------------------------------------------------

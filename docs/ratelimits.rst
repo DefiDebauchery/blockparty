@@ -63,13 +63,34 @@ Each provider has built-in tier enums encoding their known plan limits:
      - 30
      - 1,500,000
    * - Blockscout
-     - ``ANONYMOUS``
-     - ~5
-     - —
+     - ``FREE``
+     - 5
+     - ~5,000
    * - Blockscout
-     - ``KEYED``
-     - ~10
-     - —
+     - ``BUILDER``
+     - 15
+     - ~166,666
+   * - Blockscout
+     - ``PRO``
+     - 30
+     - ~833,333
+   * - Blockscout
+     - ``BUSINESS``
+     - 50
+     - ~5,000,000
+
+Blockscout plans meter *credits* rather than requests. Most calls cost 20
+credits, and only the Free allowance (100K credits) resets daily; paid
+allowances are monthly (100M, 500M and 3B credits). The RPD values above are
+estimates: credits at 20 per call, with monthly allowances spread over 30 days.
+Every plan, including Free, requires an API key. For Enterprise plans, use
+``CustomRateLimit``. Independently hosted Blockscout explorers set their own limits;
+leave ``tier`` unset (5 RPS) or use ``CustomRateLimit``.
+
+A ``BlockscoutTier`` also tells blockparty your plan, so the credential is
+skipped on chains that need a higher one. Without a tier, a Blockscout
+credential is taken to be on the Free plan, so set it if you pay for one (see
+:ref:`blockscout-api-keys`).
 
 Custom rate limits
 ------------------
@@ -87,11 +108,14 @@ For enterprise plans or non-standard limits:
        tier=CustomRateLimit(rps=50, rpd=2_000_000),
    )
 
-Blockscout adaptive limits
---------------------------
+Rate limit headers
+------------------
 
-Blockscout communicates rate limits dynamically via response headers
-(``X-Ratelimit-Limit``, ``X-Ratelimit-Remaining``, ``X-Ratelimit-Reset``).
-The ``RateLimitBudget`` adapts its token bucket capacity from these headers
-on every response, so the initial tier value is only used until the first
-successful call.
+Blockscout sends rate limit headers (``X-Ratelimit-Limit``,
+``X-Ratelimit-Remaining``, ``X-Ratelimit-Reset``, and ``X-Credits-Remaining``
+on its API), but blockparty doesn't use them yet: each budget's rate comes
+only from its tier. ``RateLimitBudget.update_from_headers()`` exists for a
+future version, once the headers' meaning on ``api.blockscout.com`` is
+confirmed. Neither daily request limits nor Blockscout credits are enforced,
+so keep an eye on your usage on the Free plan (100K credits, about 5,000
+calls, a day).

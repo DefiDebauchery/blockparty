@@ -191,3 +191,57 @@ class TestParseEndpointResponse:
         data = {"status": "0", "message": "NOTOK", "result": "Invalid address"}
         with pytest.raises(Exception):
             parse_endpoint_response(ENDPOINT_REGISTRY["get_balance"], data, EtherscanBackend())
+
+
+class TestInternalTxByHash:
+    """Etherscan/Routescan omit ``hash`` from ``txlistinternal&txhash=`` results."""
+
+    _ROW = {
+        "blockNumber": "1",
+        "timeStamp": "1",
+        "from": "0xa",
+        "to": "0xb",
+        "value": "1",
+        "contractAddress": "",
+        "input": "",
+        "type": "call",
+        "gas": "1",
+        "gasUsed": "0",
+        "isError": "0",
+        "errCode": "",
+    }
+
+    def test_missing_hash_filled_from_request(self):
+        data = {"status": "1", "message": "OK", "result": [dict(self._ROW)]}
+        resp = parse_endpoint_response(
+            ENDPOINT_REGISTRY["get_internal_transactions_by_hash"], data, EtherscanBackend(), {"txhash": "0xdead"}
+        )
+        assert resp.result[0].hash == "0xdead"
+        assert "hash" not in data["result"][0]  # raw (cached) payload is not mutated
+
+    def test_present_hash_is_kept(self):
+        data = {"status": "1", "message": "OK", "result": [{**self._ROW, "hash": "0xreal"}]}
+        resp = parse_endpoint_response(
+            ENDPOINT_REGISTRY["get_internal_transactions_by_hash"], data, EtherscanBackend(), {"txhash": "0xdead"}
+        )
+        assert resp.result[0].hash == "0xreal"
+
+
+class TestParseShapes:
+    def test_scalar_null_result_is_empty_string(self):
+        resp = parse_endpoint_response(
+            ENDPOINT_REGISTRY["get_balance"], {"status": "1", "message": "OK", "result": None}, EtherscanBackend()
+        )
+        assert resp.result == ""
+
+    def test_list_string_result_is_empty(self):
+        resp = parse_endpoint_response(
+            ENDPOINT_REGISTRY["get_normal_transactions"],
+            {"status": "1", "message": "No transactions found", "result": "No transactions found"},
+            EtherscanBackend(),
+        )
+        assert resp.result == []
+
+    def test_response_types_are_precomputed(self):
+        for ep in ENDPOINT_REGISTRY.values():
+            assert ep.response_type is not None

@@ -8,12 +8,13 @@ The :func:`build_call_kwargs` function translates Python keyword arguments
 (using developer-friendly names like ``start_block``, ``limit``) into API
 query parameter names (``startblock``, ``offset``).
 
-Response parsing via :func:`parse_endpoint_response` dispatches to the
-correct parse helper based on the endpoint's :class:`ResponseShape`.
+:func:`parse_endpoint_response` validates a raw API payload into the
+endpoint's response envelope, based on its :class:`ResponseShape`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
@@ -21,12 +22,6 @@ from typing import Any
 from pydantic import BaseModel
 
 from blockparty.backends._base import ExplorerBackend
-from blockparty.client._base import (
-    parse_internal_tx_response,
-    parse_list_response,
-    parse_object_response,
-    parse_scalar_response,
-)
 from blockparty.client._params import prepare_list_param
 from blockparty.models.responses import (
     AddressNFTInventory,
@@ -44,12 +39,16 @@ from blockparty.models.responses import (
     EthPrice,
     EthSupply2,
     EventLog,
+    ExplorerResponse,
     FundedBy,
     GasOracle,
+    InternalTransaction,
     MinedBlock,
     NodeCount,
     NormalTransaction,
+    ObjectResponse,
     PlasmaDeposit,
+    ScalarResponse,
     TokenHolderEntry,
     TokenInfo,
     TopTokenHolder,
@@ -118,13 +117,36 @@ class Endpoint:
     model: type[BaseModel] | None = None
     params: list[ParamSpec] = field(default_factory=list)
 
+    # Derived once at definition time rather than on every request.
+    specs_by_python_name: dict[str, ParamSpec] = field(init=False, repr=False, compare=False)
+    response_type: type[BaseModel] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "specs_by_python_name", {ps.python_name or ps.api_name: ps for ps in self.params})
+        object.__setattr__(self, "response_type", _envelope_for(self.shape, self.model))
+
+
+def _envelope_for(shape: ResponseShape, model: type[BaseModel] | None) -> type[BaseModel]:
+    """Resolve the (parametrized) response envelope class for an endpoint."""
+    match shape:
+        case ResponseShape.SCALAR:
+            return ScalarResponse
+        case ResponseShape.INTERNAL_TX:
+            return ExplorerResponse[InternalTransaction]
+        case ResponseShape.LIST:
+            return ExplorerResponse[model] if model is not None else ExplorerResponse[dict[str, Any]]  # type: ignore[valid-type]
+        case ResponseShape.OBJECT:
+            if model is None:
+                raise ValueError("OBJECT endpoints require a model")
+            return ObjectResponse[model]  # type: ignore[valid-type]
+
 
 # ---------------------------------------------------------------------------
 # Build call kwargs
 # ---------------------------------------------------------------------------
 
 
-def build_call_kwargs(ep: Endpoint, kwargs: dict[str, Any]) -> dict[str, Any]:
+def build_call_kwargs(ep: Endpoint, kwargs: Mapping[str, Any]) -> dict[str, Any]:
     """Translate Python kwargs into API query parameter names.
 
     Maps developer-friendly names (``start_block``, ``limit``) to API names
@@ -135,40 +157,29 @@ def build_call_kwargs(ep: Endpoint, kwargs: dict[str, Any]) -> dict[str, Any]:
     present (used by daily stats with dynamic action).
 
     Returns:
-        A flat dict of ``{api_param_name: stringified_value}`` ready for
-        the HTTP request.
+        A flat dict of ``{api_param_name: value}`` ready for the backend's
+        :meth:`~blockparty.backends.ExplorerBackendBase.build_request_params`.
     """
-    action = kwargs.pop("action", ep.action)
-    params: dict[str, Any] = {"module": ep.module, "action": action}
-
-    # Build reverse map: python_name → ParamSpec.
-    py_to_spec: dict[str, ParamSpec] = {}
-    for ps in ep.params:
-        py_name = ps.python_name or ps.api_name
-        py_to_spec[py_name] = ps
+    params: dict[str, Any] = {"module": ep.module, "action": kwargs.get("action", ep.action)}
 
     for py_name, value in kwargs.items():
-        if value is None:
+        if value is None or py_name == "action":
             continue
 
-        spec = py_to_spec.get(py_name)
-        api_name = spec.api_name if spec else py_name
+        spec = ep.specs_by_python_name.get(py_name)
+        if spec is None:
+            params[py_name] = value
+            continue
 
-        # Handle list params with comma joining.
-        if spec and spec.max_items is not None:
-            value = prepare_list_param(
-                value,
-                max_items=spec.max_items,
-                param_name=py_name,
-            )
-
-        params[api_name] = value
+        if spec.max_items is not None:
+            value = prepare_list_param(value, max_items=spec.max_items, param_name=py_name)
+        params[spec.api_name] = value
 
     return params
 
 
 # ---------------------------------------------------------------------------
-# Parse dispatch
+# Response parsing
 # ---------------------------------------------------------------------------
 
 
@@ -176,20 +187,49 @@ def parse_endpoint_response(
     ep: Endpoint,
     data: dict[str, Any],
     backend: ExplorerBackend,
+    request: Mapping[str, str] | None = None,
 ) -> Any:
-    """Dispatch to the correct parse helper based on the endpoint's shape."""
+    """Validate a raw API payload into the endpoint's response envelope.
+
+    Raises the backend-classified :class:`~blockparty.exceptions.ExplorerAPIError`
+    if the payload signals an error.
+
+    Args:
+        ep: The endpoint descriptor.
+        data: The decoded JSON payload.
+        backend: The backend that served it (error parsing / normalization).
+        request: The query params that were sent.  Used to fill fields that
+            providers omit because the caller already supplied them (e.g.
+            Etherscan leaves ``hash`` out of ``txlistinternal&txhash=``
+            results).
+    """
+    error = backend.parse_error(data)
+    if error is not None:
+        raise error
+
+    result = data.get("result")
     match ep.shape:
-        case ResponseShape.LIST:
-            if ep.model is None:
-                return parse_list_response(data, backend, dict)  # type: ignore[arg-type]
-            return parse_list_response(data, backend, ep.model)
         case ResponseShape.SCALAR:
-            return parse_scalar_response(data, backend)
+            result = "" if result is None else str(result)
         case ResponseShape.OBJECT:
-            assert ep.model is not None
-            return parse_object_response(data, backend, ep.model)
-        case ResponseShape.INTERNAL_TX:
-            return parse_internal_tx_response(data, backend)
+            result = {} if result is None else result
+        case ResponseShape.LIST | ResponseShape.INTERNAL_TX:
+            # String results (e.g. "No transactions found") mean "empty".
+            if result is None or isinstance(result, str):
+                result = []
+            elif ep.shape is ResponseShape.INTERNAL_TX:
+                result = [backend.normalize_internal_tx(item) for item in result]
+                txhash = request.get("txhash") if request else None
+                if txhash:
+                    result = [item if "hash" in item else {**item, "hash": txhash} for item in result]
+
+    return ep.response_type.model_validate(
+        {
+            "status": data.get("status"),
+            "message": data.get("message", "OK"),
+            "result": result,
+        }
+    )
 
 
 # ---------------------------------------------------------------------------

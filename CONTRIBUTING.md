@@ -3,17 +3,20 @@
 ## Development Setup
 
 ```bash
-git clone https://github.com/your-org/blockparty.git
+git clone https://github.com/DefiDebauchery/blockparty.git
 cd blockparty
-pip install -e ".[dev]"
+uv sync                   # installs the package + the `dev` dependency group
 ```
+
+(`dev` is a [dependency group](https://packaging.python.org/en/latest/specifications/dependency-groups/),
+not an extra; with plain pip use `pip install -e . --group dev`.)
 
 ## Running Tests
 
 ```bash
-pytest                    # full suite
-pytest tests/ -v          # verbose
-pytest tests/ -k "async"  # filter by name
+uv run pytest                    # full suite
+uv run pytest tests/ -v          # verbose
+uv run pytest tests/ -k "async"  # filter by name
 ```
 
 All tests run without network access using mock transports.
@@ -28,17 +31,55 @@ ETHERSCAN_API_KEY=your_key python live_test.py
 ## Linting
 
 ```bash
-ruff check src/ tests/    # lint
-ruff format src/ tests/   # auto-format
+uv run ruff check .       # lint
+uv run ruff format .      # auto-format
+uv run mypy src           # strict type check
 ```
 
-CI runs both on every push. Fix all issues before submitting a PR.
+CI runs all three on every push. Fix all issues before submitting a PR.
+
+## Generated sync code
+
+`client/sync_client.py` and `pool/sync_pool.py` are **generated** from their
+async counterparts by `tools/unasync.py`. Never edit them directly. Change the
+async module, then regenerate:
+
+```bash
+uv run tools/unasync.py
+```
+
+`tests/test_unasync.py` fails if a generated file is stale.
+
+## Regenerating the chain registry
+
+From the repository root:
+
+```bash
+uv run -m blockparty.registry.generate
+```
+
+This fetches the live Etherscan, Routescan, and Blockscout chain lists and
+rewrites `src/blockparty/registry/data/chains.json` and `SUPPORTED_CHAINS.md`.
+No install or venv activation is needed; `uv run` uses the project environment.
+
+A provider that fails to respond is reported with `✗` and **skipped**, and the
+files are still written without its chains. Check the output and the diff
+before committing:
+
+```bash
+git diff --stat -- src/blockparty/registry/data/chains.json SUPPORTED_CHAINS.md
+uv run pytest
+```
+
+Note the registry refresh in `docs/changelog.rst` (with the new chain count).
+See the [registry docs](https://blockparty.readthedocs.io/en/latest/registry.html#regenerating)
+for details.
 
 ## Adding a New Endpoint
 
 Every API endpoint is defined once in `ENDPOINT_REGISTRY` and then exposed
 as an explicit method on both client classes. Adding a new endpoint
-requires touching three files — no changes to the transport, caching, rate
+requires touching three files (plus running the sync generator) — no changes to the transport, caching, rate
 limiting, or fallback logic.
 
 ### Step 1: Define the response model (if needed)
@@ -47,9 +88,7 @@ If the endpoint returns a new data shape, add a Pydantic model in
 `src/blockparty/models/responses.py`:
 
 ```python
-class NewThing(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
+class NewThing(_Record):  # _Record accepts both API aliases and field names
     some_field: CoercedInt = Field(alias="someField")
     other_field: str = Field(alias="otherField")
 ```
@@ -81,7 +120,7 @@ The `ParamSpec` handles name translation. The developer writes
 `_PAGINATION` expands to `[ParamSpec("page"), ParamSpec("offset", "limit")]`
 so the developer writes `limit=10` and the API receives `offset=10`.
 
-### Step 3: Add the method to both clients
+### Step 3: Add the method to the async client
 
 In `src/blockparty/client/async_client.py`:
 
@@ -98,13 +137,17 @@ async def get_new_thing(
 ) -> ExplorerResponse[NewThing]:
     """Fetch new things for a contract and address."""
     return await self._execute(
-        "get_new_thing", force_refresh=force_refresh,
-        contract_address=contract_address, address=address,
-        page=page, limit=limit, sort=sort,
+        "get_new_thing",
+        force_refresh=force_refresh,
+        contract_address=contract_address,
+        address=address,
+        page=page,
+        limit=limit,
+        sort=sort,
     )
 ```
 
-The sync client in `sync_client.py` is identical but without `async`/`await`.
+Then run `uv run tools/unasync.py` to regenerate the sync client.
 
 The method signature is the entire IDE experience — autocomplete, type hints,
 docstrings. The body is always a one-liner delegating to `_execute()` with
@@ -117,7 +160,7 @@ caching, provider stamping) happens automatically.
 - [ ] Export the model from `models/__init__.py` and `__init__.py`
 - [ ] Entry in `ENDPOINT_REGISTRY` in `client/_endpoints.py`
 - [ ] Method on `AsyncBlockpartyClient` in `client/async_client.py`
-- [ ] Mirror method on `SyncBlockpartyClient` in `client/sync_client.py`
+- [ ] `uv run tools/unasync.py` to regenerate `SyncBlockpartyClient`
 - [ ] Test in `tests/test_client_endpoints.py` (verify param mapping)
 - [ ] Optionally: method on pool classes (if commonly used with multi-chain)
 

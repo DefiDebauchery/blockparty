@@ -1,5 +1,7 @@
 """Connection pool with credential-ordered fallback."""
 
+from typing import Any
+
 from blockparty.pool._base import ProviderCredential, ProviderSet, ResolvedProvider
 
 # AsyncBlockpartyPool and SyncBlockpartyPool are imported lazily to avoid
@@ -15,7 +17,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name == "AsyncBlockpartyPool":
         from blockparty.pool.async_pool import AsyncBlockpartyPool
 

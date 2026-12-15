@@ -5,6 +5,7 @@ sync/async clients, connection pooling with fallback, and frontend URL builders.
 """
 
 from blockparty._types import CoercedInt, ExplorerType
+from blockparty.client._middleware import RetryConfig
 from blockparty.client.async_client import AsyncBlockpartyClient
 from blockparty.client.sync_client import SyncBlockpartyClient
 from blockparty.exceptions import (
@@ -64,7 +65,7 @@ from blockparty.ratelimit.tiers import (
 )
 from blockparty.registry.chain_registry import ChainRegistry
 from blockparty.urls.builder import ExplorerURLs
-from blockparty.warnings import AuthFallbackWarning, BlockpartyWarning, FallbackWarning
+from blockparty.warnings import AuthFallbackWarning, BlockpartyWarning, FallbackWarning, RetryWarning
 
 __all__ = [
     # Clients
@@ -76,6 +77,7 @@ __all__ = [
     # Provider configuration
     "ProviderCredential",
     "ProviderSet",
+    "RetryConfig",
     # Types
     "CoercedInt",
     "ExplorerType",
@@ -144,4 +146,5 @@ __all__ = [
     "AuthFallbackWarning",
     "BlockpartyWarning",
     "FallbackWarning",
+    "RetryWarning",
 ]

@@ -24,6 +24,7 @@ class TestSyncClientBasic:
         mock_sync_transport.set_response("etherscan.io", _ok_response("12345"))
         with SyncBlockpartyClient(
             chain_id=1,
+            api_key="K",
             registry=mock_registry,
             transport=mock_sync_transport,
         ) as client:
@@ -105,6 +106,7 @@ class TestSyncClientFallback:
             providers=providers,
             registry=mock_registry,
             transport=mock_sync_transport,
+            retry=None,  # single round; retry rounds are covered in test_retry.py
         ) as client:
             with pytest.raises(PoolExhaustedError):
                 client.get_balance(address="0xABC")

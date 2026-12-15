@@ -36,9 +36,10 @@ def _coerce_hex_numeric(v: str | int) -> int | str:
     Returns:
         An ``int`` if hex was detected, otherwise the original value unchanged.
     """
-    if isinstance(v, str) and v.strip().startswith(("0x", "0X")):
-        digits = v.strip()[2:]
-        return int(digits, 16) if digits else 0
+    if isinstance(v, str):
+        s = v.strip()
+        if s[:2] in ("0x", "0X"):
+            return int(s[2:], 16) if len(s) > 2 else 0
     return v
 
 
@@ -48,4 +49,19 @@ CoercedInt = Annotated[int, BeforeValidator(_coerce_hex_numeric)]
 Decimal strings and int passthrough are handled by Pydantic's built-in
 coercion.  This type adds support for hex strings commonly returned by
 ``eth_*`` proxy endpoints.
+"""
+
+
+def _coerce_optional_hex_numeric(v: str | int | None) -> int | str | None:
+    """Like :func:`_coerce_hex_numeric`, but a blank string becomes ``None``."""
+    if isinstance(v, str) and not v.strip():
+        return None
+    return v if v is None else _coerce_hex_numeric(v)
+
+
+OptionalCoercedInt = Annotated[int | None, BeforeValidator(_coerce_optional_hex_numeric)]
+"""A :data:`CoercedInt` that may be absent: a blank string or ``null`` becomes ``None``.
+
+For fields providers leave blank when there's no value, such as the
+``gasUsed`` of an internal call whose parent reverted.
 """

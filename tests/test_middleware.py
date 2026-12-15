@@ -30,6 +30,42 @@ class TestResponseCache:
         assert k1 != k2
 
 
+class TestResponseCacheBounds:
+    def test_expired_entry_is_a_miss(self, monkeypatch):
+        now = [0.0]
+        monkeypatch.setattr("blockparty.client._middleware.time.monotonic", lambda: now[0])
+        cache = ResponseCache(ttl=10)
+        cache.set("k", 1)
+        now[0] = 10.0
+        assert cache.get("k") is None
+
+    def test_set_sweeps_expired_entries(self, monkeypatch):
+        now = [0.0]
+        monkeypatch.setattr("blockparty.client._middleware.time.monotonic", lambda: now[0])
+        cache = ResponseCache(ttl=10)
+        for i in range(5):
+            cache.set(i, i)
+        now[0] = 11.0
+        cache.set("fresh", 0)
+        assert len(cache) == 1
+
+    def test_maxsize_evicts_oldest(self):
+        cache = ResponseCache(ttl=60, maxsize=3)
+        for i in range(5):
+            cache.set(i, i)
+        assert len(cache) == 3
+        assert cache.get(0) is None and cache.get(1) is None
+        assert cache.get(4) == 4
+
+    def test_overwrite_refreshes_position(self):
+        cache = ResponseCache(ttl=60, maxsize=2)
+        cache.set("a", 1)
+        cache.set("b", 2)
+        cache.set("a", 3)  # "a" is now newest
+        cache.set("c", 4)  # evicts "b"
+        assert cache.get("a") == 3 and cache.get("b") is None
+
+
 class TestRetryConfig:
     def test_delay_increases_with_attempts(self):
         rc = RetryConfig(jitter_factor=0)

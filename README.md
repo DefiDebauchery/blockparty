@@ -29,7 +29,7 @@ Requires **Python ≥ 3.10**.
 - **Pluggable HTTP backend** — aiohttp + requests (default) or httpx (optional)
 - **Transport injection** — Pass your own `aiohttp.ClientSession` or `httpx.AsyncClient`
 - **Response caching** — Configurable TTL, per-request `force_refresh` override
-- **Retry with backoff** — Exponential backoff + jitter on transient errors
+- **Retry with backoff** — When every provider fails transiently, retry with exponential backoff + jitter (`RetryConfig`)
 - **Frontend URL builder** — Generate explorer links for addresses, transactions, tokens, and blocks
 - **Bundled chain registry** — 600+ chains with offline lookup and CLI regeneration
 
@@ -40,10 +40,9 @@ Requires **Python ≥ 3.10**.
 ```python
 from blockparty import AsyncBlockpartyClient
 
-async with AsyncBlockpartyClient(chain_id=8453) as client:
+async with AsyncBlockpartyClient(chain_id=1) as client:
     response = await client.get_internal_transactions(
-        address="0x4200000000000000000000000000000000000006",
-        start_block=7775467,
+        address="0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",  # WETH
         limit=10,
         sort="asc",
     )
@@ -56,12 +55,13 @@ async with AsyncBlockpartyClient(chain_id=8453) as client:
 ```python
 from blockparty import SyncBlockpartyClient
 
-with SyncBlockpartyClient(chain_id=8453) as client:
+with SyncBlockpartyClient(chain_id=1) as client:
     response = client.get_internal_transactions(address="0x...", limit=10)
 ```
 
-No API key required — blockparty auto-resolves to the best available explorer
-(priority: Etherscan > Routescan > Blockscout).
+No API key required: blockparty picks the best explorer that works without one
+(priority: Etherscan > Routescan > Blockscout, skipping those that need a key).
+Pass an `api_key` to use Etherscan, or a `ProviderSet` to combine providers.
 
 ## What Else It Does
 
@@ -85,11 +85,11 @@ explorer that actually served a response. Supports Etherscan, Routescan
 
 **[Chain registry](https://blockparty.readthedocs.io/en/latest/registry.html)** —
 600+ chains bundled, offline lookup by ID or name search, custom JSON files,
-CLI regeneration.
+regeneration from live provider data via `uv run -m blockparty.registry.generate`.
 
 **[Rate limits & tiers](https://blockparty.readthedocs.io/en/latest/ratelimits.html)** —
 Built-in tier enums for all three providers, `CustomRateLimit` for enterprise
-plans, Blockscout adaptive headers.
+plans.
 
 ## Development
 

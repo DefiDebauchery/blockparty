@@ -6,7 +6,29 @@ import pytest
 
 from blockparty.ratelimit.budget import RateLimitBudget
 from blockparty.ratelimit.registry import RateLimitRegistry
-from blockparty.ratelimit.tiers import CustomRateLimit, EtherscanTier, get_rpd, get_rps
+from blockparty.ratelimit.tiers import (
+    BlockscoutTier,
+    CustomRateLimit,
+    EtherscanTier,
+    RoutescanTier,
+    get_rpd,
+    get_rps,
+)
+
+
+class TestTiers:
+    @pytest.mark.parametrize("tier", [*EtherscanTier, *RoutescanTier, *BlockscoutTier])
+    def test_every_tier_has_limits(self, tier):
+        assert tier.rps > 0
+        assert tier.rpd > 0
+
+    def test_blockscout_plans(self):
+        assert [(t.rps, t.rpd) for t in BlockscoutTier] == [
+            (5, 5_000),
+            (15, 166_666),
+            (30, 833_333),
+            (50, 5_000_000),
+        ]
 
 
 class TestGetRps:
@@ -62,6 +84,42 @@ class TestRateLimitBudget:
                 "X-Ratelimit-Reset": "1000",
             }
         )
+        assert b.rps == 5.0
+
+
+class TestReservation:
+    """Callers reserve tokens up front and sleep exactly long enough (FIFO, no herd)."""
+
+    def test_waits_grow_linearly_once_burst_is_spent(self, monkeypatch):
+        monkeypatch.setattr("blockparty.ratelimit.budget.time.monotonic", lambda: 100.0)
+        b = RateLimitBudget(2)
+        assert [b._reserve() for _ in range(5)] == [0.0, 0.0, 0.5, 1.0, 1.5]
+
+    def test_refill_pays_down_debt(self, monkeypatch):
+        now = [100.0]
+        monkeypatch.setattr("blockparty.ratelimit.budget.time.monotonic", lambda: now[0])
+        b = RateLimitBudget(2)
+        for _ in range(4):
+            b._reserve()  # tokens: 2 -> -2
+        now[0] += 2.0  # +4 tokens -> 2 (capped at capacity)
+        assert b._reserve() == 0.0
+
+    async def test_async_and_sync_share_one_bucket(self, monkeypatch):
+        monkeypatch.setattr("blockparty.ratelimit.budget.time.monotonic", lambda: 100.0)
+        slept = []
+
+        async def fake_sleep(s):
+            slept.append(s)
+
+        monkeypatch.setattr("blockparty.ratelimit.budget.asyncio.sleep", fake_sleep)
+        b = RateLimitBudget(1)
+        b.acquire_sync()  # consumes the only token without sleeping
+        await b.acquire()
+        assert slept == [1.0]
+
+    def test_zero_limit_headers_ignored(self):
+        b = RateLimitBudget(5)
+        b.update_from_headers({"X-Ratelimit-Limit": "0", "X-Ratelimit-Remaining": "0", "X-Ratelimit-Reset": "1000"})
         assert b.rps == 5.0
 
 

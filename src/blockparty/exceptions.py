@@ -9,6 +9,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from blockparty._types import ExplorerType
 
 
@@ -38,15 +40,32 @@ class ChainNotFoundError(BlockpartyError):
 
 
 class ExplorerNotFoundError(BlockpartyError):
-    """No explorer of the requested type supports this chain."""
+    """No explorer of the requested type supports this chain.
 
-    def __init__(self, chain_id: int, explorer_type: ExplorerType | None = None) -> None:
+    Attributes:
+        chain_id: The chain ID.
+        explorer_type: The requested explorer type, if any.
+        reasons: Why configured credentials couldn't use the chain's
+            explorers (e.g. ``"the blockscout credential has no API key,
+            which this chain requires"``), appended to the message.
+    """
+
+    def __init__(
+        self,
+        chain_id: int,
+        explorer_type: ExplorerType | None = None,
+        *,
+        reasons: Sequence[str] = (),
+    ) -> None:
         self.chain_id = chain_id
         self.explorer_type = explorer_type
+        self.reasons = tuple(reasons)
         if explorer_type:
             msg = f"No {explorer_type} explorer found for chain {chain_id}"
         else:
             msg = f"No explorer found for chain {chain_id}"
+        if self.reasons:
+            msg += f": {'; '.join(self.reasons)}"
         super().__init__(msg)
 
 
@@ -94,9 +113,15 @@ class ChainNotSupportedError(ExplorerAPIError):
     ``"Free API access is not supported for this chain. Please upgrade
     your api plan for full chain coverage."``
 
+    Blockscout restricts some chains on its API to paid plans, answering
+    other plans with HTTP 402: ``"Featured chain 8453 requires one of the
+    following plans: Builder, Business, Pro"``.
+
     This is distinct from :class:`PremiumEndpointError` — the *chain* is
-    restricted, not the endpoint.  Upgrading the Etherscan plan resolves it,
-    but falling back to Routescan/Blockscout is also a valid strategy.
+    restricted, not the endpoint.  Upgrading the plan resolves it, but
+    falling back to another provider is also a valid strategy.  A client
+    remembers this error and skips that provider for the rest of its life,
+    without sending more requests or warnings.
     """
 
 

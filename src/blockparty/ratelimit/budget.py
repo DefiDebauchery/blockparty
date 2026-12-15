@@ -20,18 +20,24 @@ class RateLimitBudget:
     The bucket refills at ``rps`` tokens per second, up to a maximum of
     ``rps`` tokens (burst capacity = 1 second worth of requests).
 
+    Acquisition is reservation-based: each caller takes a token immediately
+    (the balance may go negative) and then sleeps for exactly as long as its
+    reservation needs to be covered.  Waiters are therefore served FIFO with no
+    wake-and-retry thundering herd.  The critical section never awaits, so one
+    :class:`threading.Lock` safely serves both async and sync callers, and the
+    budget is not bound to any particular event loop.
+
     Args:
         rps: Requests per second (token refill rate and max capacity).
     """
 
-    __slots__ = ("_capacity", "_tokens", "_last_refill", "_lock", "_async_lock")
+    __slots__ = ("_capacity", "_tokens", "_last_refill", "_lock")
 
-    def __init__(self, rps: int) -> None:
+    def __init__(self, rps: float) -> None:
         self._capacity: float = float(rps)
         self._tokens: float = float(rps)  # start full
         self._last_refill: float = time.monotonic()
         self._lock = threading.Lock()
-        self._async_lock = asyncio.Lock()
 
     @property
     def rps(self) -> float:
@@ -44,56 +50,28 @@ class RateLimitBudget:
         return self._capacity
 
     # ------------------------------------------------------------------
-    # Internal refill
+    # Reservation
     # ------------------------------------------------------------------
 
-    def _refill(self) -> None:
-        """Add tokens based on elapsed time since last refill."""
-        now = time.monotonic()
-        elapsed = now - self._last_refill
-        self._tokens = min(self._capacity, self._tokens + elapsed * self._capacity)
-        self._last_refill = now
-
-    def _wait_time(self) -> float:
-        """Seconds until at least one token is available."""
-        if self._tokens >= 1.0:
-            return 0.0
-        return (1.0 - self._tokens) / self._capacity
-
-    # ------------------------------------------------------------------
-    # Async acquisition
-    # ------------------------------------------------------------------
+    def _reserve(self) -> float:
+        """Consume one token and return how long the caller must wait first."""
+        with self._lock:
+            now = time.monotonic()
+            self._tokens = min(self._capacity, self._tokens + (now - self._last_refill) * self._capacity)
+            self._last_refill = now
+            self._tokens -= 1.0
+            return 0.0 if self._tokens >= 0.0 else -self._tokens / self._capacity
 
     async def acquire(self) -> None:
-        """Wait until a token is available, then consume one.
-
-        This is the primary method for async clients.
-        """
-        while True:
-            async with self._async_lock:
-                self._refill()
-                if self._tokens >= 1.0:
-                    self._tokens -= 1.0
-                    return
-                wait = self._wait_time()
+        """Wait until a token is available, then consume one (async clients)."""
+        wait = self._reserve()
+        if wait > 0.0:
             await asyncio.sleep(wait)
 
-    # ------------------------------------------------------------------
-    # Sync acquisition
-    # ------------------------------------------------------------------
-
     def acquire_sync(self) -> None:
-        """Blocking wait until a token is available, then consume one.
-
-        This is the primary method for sync clients.
-        """
-        while True:
-            with self._lock:
-                self._refill()
-                if self._tokens >= 1.0:
-                    self._tokens -= 1.0
-                    return
-                wait = self._wait_time()
+        """Block until a token is available, then consume one (sync clients)."""
+        wait = self._reserve()
+        if wait > 0.0:
             time.sleep(wait)
 
     # ------------------------------------------------------------------
@@ -102,6 +80,12 @@ class RateLimitBudget:
 
     def update_from_headers(self, headers: dict[str, str]) -> None:
         """Adapt the bucket from Blockscout rate limit response headers.
+
+        Not called by the clients yet: transports don't return headers, and
+        the headers' meaning needs confirming first.  Blockscout's per-chain
+        hosts have been seen sending ``X-Ratelimit-Limit: 10`` with a reset
+        about 36 minutes away, which this formula would turn into roughly
+        0.005 requests per second.
 
         Expected headers::
 
@@ -127,16 +111,17 @@ class RateLimitBudget:
         except (ValueError, TypeError):
             return
 
-        if reset_ms <= 0:
+        if reset_ms <= 0 or limit <= 0:
             return
 
         reset_seconds = reset_ms / 1000.0
         new_capacity = limit / reset_seconds
         tokens_remaining = remaining / reset_seconds
 
-        self._capacity = new_capacity
-        self._tokens = min(new_capacity, tokens_remaining)
-        self._last_refill = time.monotonic()
+        with self._lock:
+            self._capacity = new_capacity
+            self._tokens = min(new_capacity, tokens_remaining)
+            self._last_refill = time.monotonic()
 
     def __repr__(self) -> str:
         return f"RateLimitBudget(capacity={self._capacity:.1f}, tokens={self._tokens:.1f})"

@@ -15,6 +15,14 @@ import aiohttp
 
 from blockparty.models.registry import ChainEntry, ExplorerInfo
 
+
+async def _get_json(session: aiohttp.ClientSession, url: str) -> Any:
+    async with session.get(url) as resp:
+        resp.raise_for_status()
+        # Skip aiohttp's Content-Type check: GitHub serves raw JSON as text/plain.
+        return await resp.json(content_type=None)
+
+
 # ---------------------------------------------------------------------------
 # Etherscan — GET https://api.etherscan.io/v2/chainlist
 # ---------------------------------------------------------------------------
@@ -26,9 +34,7 @@ async def fetch_etherscan_chains(
     session: aiohttp.ClientSession,
 ) -> list[ChainEntry]:
     """Fetch the Etherscan chain list and return parsed entries."""
-    async with session.get(ETHERSCAN_CHAINLIST_URL) as resp:
-        resp.raise_for_status()
-        data = await resp.json()
+    data = await _get_json(session, ETHERSCAN_CHAINLIST_URL)
 
     entries: list[ChainEntry] = []
     for item in data.get("result", []):
@@ -72,9 +78,7 @@ async def fetch_routescan_chains(
     url = ROUTESCAN_CHAINS_URL.format(net=network)
     is_testnet = network == "testnet"
 
-    async with session.get(url) as resp:
-        resp.raise_for_status()
-        data = await resp.json()
+    data = await _get_json(session, url)
 
     entries: list[ChainEntry] = []
     for item in data.get("items", []):
@@ -116,14 +120,24 @@ async def fetch_routescan_chains(
 
 BLOCKSCOUT_CHAINS_URL = "https://chains.blockscout.com/api/chains"
 
+# The chains Blockscout serves through its own API (``api.blockscout.com``):
+# a JSON object mapping chain ID to that chain's explorer site.  Blockscout's
+# docs build their supported-chains list from this file.
+BLOCKSCOUT_API_CHAINS_URL = (
+    "https://raw.githubusercontent.com/blockscout/backend-configs/main/pro-api/prod/chains-config.json"
+)
+BLOCKSCOUT_API_BASE_URL = "https://api.blockscout.com"
+
+# Chains on Blockscout's API that only some (paid) plans may use, keyed by
+# chain ID: ``{"8453": {"plans_allowed": ["Builder", ...], ...}}``.  No key needed.
+BLOCKSCOUT_FEATURED_CHAINS_URL = f"{BLOCKSCOUT_API_BASE_URL}/api/json/featured-chains"
+
 
 async def fetch_blockscout_chains(
     session: aiohttp.ClientSession,
 ) -> list[ChainEntry]:
     """Fetch the Blockscout chain list and return parsed entries."""
-    async with session.get(BLOCKSCOUT_CHAINS_URL) as resp:
-        resp.raise_for_status()
-        data = await resp.json()
+    data = await _get_json(session, BLOCKSCOUT_CHAINS_URL)
 
     entries: list[ChainEntry] = []
 
@@ -160,6 +174,7 @@ async def fetch_blockscout_chains(
                     frontend_url_vanity=None,
                     status=None,
                     hosted_by=hosted_by,
+                    requires_api_key=False,  # apply_blockscout_api() sets it for Blockscout's own chains
                 )
             )
 
@@ -176,11 +191,94 @@ async def fetch_blockscout_chains(
     return entries
 
 
+async def fetch_blockscout_api_chain_ids(
+    session: aiohttp.ClientSession,
+) -> set[int]:
+    """Fetch the IDs of the chains Blockscout serves through ``api.blockscout.com``."""
+    data = await _get_json(session, BLOCKSCOUT_API_CHAINS_URL)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a JSON object, got {type(data).__name__}")
+    return {int(chain_id) for chain_id in data}
+
+
+def apply_blockscout_api(entries: list[ChainEntry], api_chain_ids: set[int]) -> set[int]:
+    """Route the chains in *api_chain_ids* through Blockscout's own API.
+
+    Blockscout serves API clients of its hosted chains through
+    ``api.blockscout.com/{chain_id}/api``, which requires an API key; the
+    per-chain hostnames sit behind bot protection or tight anonymous
+    limits.  For each listed chain, the explorer Blockscout hosts
+    (``hosted_by == "blockscout"``) gets that ``api_url`` and
+    ``requires_api_key=True``.  Its ``frontend_url`` keeps pointing at the
+    chain's explorer site.  Independently hosted instances of the same
+    chain are left alone.
+
+    Modifies *entries* in place.
+
+    Returns:
+        The IDs in *api_chain_ids* that matched no Blockscout-hosted
+        explorer, for the caller to report.
+    """
+    matched: set[int] = set()
+    for entry in entries:
+        if entry.chain_id not in api_chain_ids:
+            continue
+        for exp in entry.explorers:
+            if exp.type == "blockscout" and exp.hosted_by == "blockscout":
+                exp.api_url = f"{BLOCKSCOUT_API_BASE_URL}/{entry.chain_id}/api"
+                exp.requires_api_key = True
+                matched.add(entry.chain_id)
+    return api_chain_ids - matched
+
+
+async def fetch_blockscout_plan_restrictions(
+    session: aiohttp.ClientSession,
+) -> dict[int, list[str]]:
+    """Fetch the chains on Blockscout's API that only some plans may use.
+
+    Returns:
+        Chain ID → allowed plans, lowercased to match
+        :class:`~blockparty.BlockscoutTier` values (e.g. ``"builder"``).
+    """
+    data = await _get_json(session, BLOCKSCOUT_FEATURED_CHAINS_URL)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a JSON object, got {type(data).__name__}")
+    restrictions: dict[int, list[str]] = {}
+    for chain_id, info in data.items():
+        plans = info.get("plans_allowed") if isinstance(info, dict) else None
+        if plans:  # absent or empty: the chain is listed only for its credit multiplier
+            restrictions[int(chain_id)] = sorted(str(p).lower() for p in plans)
+    return restrictions
+
+
+def apply_blockscout_plans(entries: list[ChainEntry], restrictions: dict[int, list[str]]) -> set[int]:
+    """Record which plans may use each restricted chain on Blockscout's API.
+
+    Sets ``plans_allowed`` on the explorers routed through Blockscout's API
+    (``requires_api_key``) by :func:`apply_blockscout_api`, which must run
+    first.  Modifies *entries* in place.
+
+    Returns:
+        The restricted chain IDs that matched no such explorer, for the
+        caller to report.
+    """
+    matched: set[int] = set()
+    for entry in entries:
+        plans = restrictions.get(entry.chain_id)
+        if plans is None:
+            continue
+        for exp in entry.explorers:
+            if exp.type == "blockscout" and exp.requires_api_key:
+                exp.plans_allowed = list(plans)
+                matched.add(entry.chain_id)
+    return set(restrictions) - matched
+
+
 # ---------------------------------------------------------------------------
 # Routescan vanity URL API
 # ---------------------------------------------------------------------------
 
-ROUTESCAN_VANITY_URL = "https://routescan.io/api/vanity-urls"
+ROUTESCAN_VANITY_URL = "https://cdn.routescan.io/api/vanity-urls"
 
 
 async def fetch_routescan_vanity_urls(
@@ -195,9 +293,7 @@ async def fetch_routescan_vanity_urls(
         A dict mapping chain ID → vanity base URL
         (e.g., ``{8453: "https://basescan.routescan.io"}``).
     """
-    async with session.get(ROUTESCAN_VANITY_URL) as resp:
-        resp.raise_for_status()
-        data = await resp.json()
+    data = await _get_json(session, ROUTESCAN_VANITY_URL)
 
     vanity_map: dict[int, str] = {}
     for item in data.get("items", []):
@@ -245,7 +341,7 @@ def merge_chain_entries(sources: list[list[ChainEntry]]) -> list[ChainEntry]:
         for c in candidates:
             all_explorers.extend(c.explorers)
 
-        # Majority vote on name (prefer longest / most descriptive).
+        # Prefer the longest (most descriptive) name.
         name = max(
             (c.name for c in candidates),
             key=len,

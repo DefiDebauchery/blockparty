@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from blockparty.models.responses import (
     BeaconWithdrawal,
     EthPrice,
@@ -58,6 +61,53 @@ class TestInternalTransaction:
         )
         assert tx.block_number == 12_878_196
         assert tx.gas == 21000
+        assert tx.gas_used == 21000
+
+    @pytest.mark.parametrize("gas_used", ["", "  ", None, "missing"])
+    def test_unreported_gas_used_is_none(self, gas_used):
+        """Etherscan leaves gasUsed blank for a call whose parent reverted."""
+        row = {
+            "blockNumber": "26599775",
+            "timeStamp": "1765369439",
+            "hash": "0xe681",
+            "from": "0x5567",
+            "to": "0x4200000000000000000000000000000000000006",
+            "value": "0",
+            "contractAddress": "",
+            "input": "",
+            "type": "call",
+            "gas": "54884",
+            "gasUsed": gas_used,
+            "isError": "1",
+            "errCode": "Parent reverted",
+        }
+        if gas_used == "missing":
+            del row["gasUsed"]
+        tx = InternalTransaction.model_validate(row)
+        assert tx.gas_used is None
+        assert tx.gas == 54884
+        assert tx.is_error is True
+
+    def test_blank_required_int_still_fails(self):
+        """Only fields providers are known to leave blank accept it."""
+        with pytest.raises(ValidationError):
+            InternalTransaction.model_validate(
+                {
+                    "blockNumber": "",
+                    "timeStamp": "1",
+                    "hash": "0x1",
+                    "from": "0xA",
+                    "to": "0xB",
+                    "value": "0",
+                    "contractAddress": "",
+                    "input": "",
+                    "type": "call",
+                    "gas": "1",
+                    "gasUsed": "1",
+                    "isError": "0",
+                    "errCode": "",
+                }
+            )
 
 
 class TestResponseEnvelopes:

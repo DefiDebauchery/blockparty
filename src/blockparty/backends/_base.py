@@ -14,11 +14,14 @@ Provides two layers:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from blockparty._types import ExplorerType
 from blockparty.backends._errors import classify_error
 from blockparty.exceptions import ExplorerAPIError
+
+if TYPE_CHECKING:
+    from blockparty.client._transport import TransportHTTPError
 
 
 @runtime_checkable
@@ -46,6 +49,8 @@ class ExplorerBackend(Protocol):
     def normalize_internal_tx(self, raw: dict[str, Any]) -> dict[str, Any]: ...
 
     def parse_error(self, response_data: dict[str, Any]) -> ExplorerAPIError | None: ...
+
+    def classify_http_error(self, error: TransportHTTPError) -> Exception: ...
 
 
 class ExplorerBackendBase(ABC):
@@ -125,3 +130,13 @@ class ExplorerBackendBase(ABC):
         result_str = result if isinstance(result, str) else None
 
         return classify_error(message, result_str)
+
+    def classify_http_error(self, error: TransportHTTPError) -> Exception:
+        """Map an HTTP error response to a more specific exception.
+
+        Called for non-2xx responses, which the transport raises as
+        :class:`~blockparty.client._transport.TransportHTTPError`.  The
+        default returns *error* unchanged; backends override this for
+        providers that report API errors through HTTP status codes.
+        """
+        return error
